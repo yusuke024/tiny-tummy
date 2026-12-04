@@ -1,0 +1,6 @@
+{
+  "name": "Baby Food & Water Tracker",
+  "description": "Upload baby food images or descriptions to analyze calorie and water intake, set goals, manually log nutrition, and visualize developmental intake trends.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
