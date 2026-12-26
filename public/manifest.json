@@ -1,7 +1,7 @@
 {
   "short_name": "TinyTummy",
   "name": "TinyTummy Baby Tracker",
-  "description": "Infant hydration, calorie nutrition logs, and Gemini pediatric advice tracker.",
+  "description": "Infant hydration, calorie nutrition logs, and AI pediatric advice tracker.",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait-primary",

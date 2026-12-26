@@ -6,9 +6,17 @@ interface LogEntryFormProps {
   onAddEntry: (entry: Omit<LogEntry, "id" | "timestamp">) => void;
   templateEntry?: LogEntry | null;
   onClearTemplate?: () => void;
+  aiProviderLabel?: string;
+  onUnauthorized?: () => void;
 }
 
-export default function LogEntryForm({ onAddEntry, templateEntry, onClearTemplate }: LogEntryFormProps) {
+export default function LogEntryForm({
+  onAddEntry,
+  templateEntry,
+  onClearTemplate,
+  aiProviderLabel = "AI",
+  onUnauthorized,
+}: LogEntryFormProps) {
   const [activeTab, setActiveTab] = useState<EntrySource>("capture");
   const [isFromTemplate, setIsFromTemplate] = useState(false);
   
@@ -235,17 +243,24 @@ export default function LogEntryForm({ onAddEntry, templateEntry, onClearTemplat
         combinedDescription = `Ingredients: ${ingredientsText}. ${combinedDescription ? `Additional description: ${combinedDescription}` : ""}`;
       }
 
+      // Submit and call server-side AI Analyze API
       const response = await fetch("/api/analyze-food", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
+        credentials: "same-origin",
         body: JSON.stringify({
           image: base64Image,
           mimeType,
           description: combinedDescription || undefined,
         }),
       });
+
+      if (response.status === 401) {
+        onUnauthorized?.();
+        throw new Error("Your device session expired. Please reconnect with an invite link.");
+      }
 
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
@@ -568,7 +583,7 @@ export default function LogEntryForm({ onAddEntry, templateEntry, onClearTemplat
             {!aiResult ? (
               <form onSubmit={handleAnalyzeAI} className="space-y-4">
                 <div className="text-xs text-slate-500">
-                  Provide an image or text description of infant cereals, purees, fruits, or formulas. Gemini AI will analyze the portion size, calories, and estimate the water content instantly.
+                  Provide an image or text description of infant cereals, purees, fruits, or formulas. {aiProviderLabel} will analyze the portion size, calories, and estimate the water content instantly.
                 </div>
 
                 {/* Image Upload Area */}
@@ -680,7 +695,7 @@ export default function LogEntryForm({ onAddEntry, templateEntry, onClearTemplat
                   {isAnalyzing ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin text-slate-400" />
-                      Gemini Pediatric Nutritionist analyzing...
+                      {aiProviderLabel} Pediatric Nutritionist analyzing...
                     </>
                   ) : (
                     <>
