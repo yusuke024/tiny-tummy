@@ -39,8 +39,13 @@ import { motion } from "motion/react";
 import { LogEntry, NutritionalGoal, SpeedLogItem } from "./types";
 import LogEntryForm from "./components/LogEntryForm";
 import TrendChart from "./components/TrendChart";
+import AuthGate from "./components/AuthGate";
+import FamilyAccessPanel from "./components/FamilyAccessPanel";
+import pkg from "../package.json";
 // @ts-ignore
 import babyIcon from "./assets/images/baby_app_icon_1781340865359.jpg";
+
+const CLIENT_APP_VERSION = pkg.version || "0.2.0";
 
 // Seed data to give initial visual delight to the UI and trend charts out-of-the-box
 const SEED_ENTRIES = (): LogEntry[] => {
@@ -193,139 +198,148 @@ const getLocalDateString = (dateInput: string | Date | number): string => {
 };
 
 export default function App() {
-  // Passcode authentication states
+  // Invite-only HttpOnly session authentication states
   const [isVerified, setIsVerified] = useState<boolean | null>(null);
-  const [passcodeInput, setPasscodeInput] = useState<string>("");
-  const [passcodeError, setPasscodeError] = useState<string | null>(null);
-  const [showPasscode, setShowPasscode] = useState<boolean>(false);
-  const [isVerifying, setIsVerifying] = useState<boolean>(false);
+  const [authMode, setAuthMode] = useState<"invite" | "none" | "unconfigured">("invite");
+  const [persistentDevices, setPersistentDevices] = useState<boolean>(false);
+  const [currentDeviceId, setCurrentDeviceId] = useState<string | null>(null);
+  const [aiProviderLabel, setAiProviderLabel] = useState<string>("AI");
+  const [aiModel, setAiModel] = useState<string | null>(null);
+  const [aiThinkingLevel, setAiThinkingLevel] = useState<string | null>(null);
+  const [aiConfigured, setAiConfigured] = useState<boolean>(true);
+  const [appVersion, setAppVersion] = useState<string>(CLIENT_APP_VERSION);
+  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  const extractInviteFromHash = (): string | null => {
+    const hash = window.location.hash || "";
+    const match = hash.match(/[#&]invite=([^&]+)/);
+    return match ? decodeURIComponent(match[1]).trim() : null;
+  };
+
+  const refreshAuthStatus = async () => {
+    try {
+      const res = await fetch("/api/auth/status", { credentials: "same-origin" });
+      if (!res.ok) {
+        // Server cold start or transient 5xx: keep paired devices unlocked offline
+        if (
+          localStorage.getItem("tinytummy_paired_hint") === "1" ||
+          localStorage.getItem("tinytummy_stored_passcode")
+        ) {
+          setIsVerified(true);
+        } else {
+          setIsVerified(false);
+        }
+        return;
+      }
+
+      const data = await res.json();
+      setAuthMode(data.authMode || "invite");
+      setPersistentDevices(Boolean(data.persistentDevices));
+      setCurrentDeviceId(data.currentDeviceId || null);
+      if (data.appVersion) setAppVersion(data.appVersion);
+      if (data.aiProviderLabel) setAiProviderLabel(data.aiProviderLabel);
+      setAiModel(data.aiModel || null);
+      setAiThinkingLevel(data.aiThinkingLevel || null);
+      setAiConfigured(Boolean(data.aiConfigured));
+
+      if (data.authenticated) {
+        // Already paired with HttpOnly cookie — safe to scrub any legacy passcode
+        localStorage.removeItem("tinytummy_stored_passcode");
+        localStorage.setItem("tinytummy_paired_hint", "1");
+        setIsVerified(true);
+        return;
+      }
+
+      // Silent one-way upgrade for existing v1 devices that already have a stored passcode
+      const legacyPasscode = localStorage.getItem("tinytummy_stored_passcode");
+      if (legacyPasscode && data.authMode === "invite") {
+        try {
+          const migrateRes = await fetch("/api/auth/migrate-passcode", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify({ passcode: legacyPasscode }),
+          });
+
+          if (migrateRes.ok) {
+            const migrated = await migrateRes.json().catch(() => ({}));
+            // Permanently remove plaintext passcode once exchanged for HttpOnly cookie
+            localStorage.removeItem("tinytummy_stored_passcode");
+            localStorage.setItem("tinytummy_paired_hint", "1");
+            if (migrated.deviceId) setCurrentDeviceId(migrated.deviceId);
+            setIsVerified(true);
+            return;
+          }
+
+          if (
+            migrateRes.status === 400 ||
+            migrateRes.status === 401 ||
+            migrateRes.status === 404
+          ) {
+            // Passcode invalid or migration window closed — scrub legacy key and fall back to invite screen
+            localStorage.removeItem("tinytummy_stored_passcode");
+          } else {
+            // Transient 5xx/429 during cold start — keep stored passcode for next reload
+            setIsVerified(true);
+            return;
+          }
+        } catch {
+          // Offline — keep stored passcode until online migration can run
+          setIsVerified(true);
+          return;
+        }
+      }
+
+      localStorage.removeItem("tinytummy_paired_hint");
+      setIsVerified(false);
+    } catch (e) {
+      // Offline / PWA mode: keep previously paired devices usable for local logging
+      if (
+        localStorage.getItem("tinytummy_paired_hint") === "1" ||
+        localStorage.getItem("tinytummy_stored_passcode")
+      ) {
+        console.warn("Offline or server waking up. Keeping paired session active for local logs.", e);
+        setIsVerified(true);
+      } else {
+        setIsVerified(false);
+      }
+    }
+  };
 
   useEffect(() => {
-    const checkPasscode = async () => {
-      // 1. Check URL query params first
-      const params = new URLSearchParams(window.location.search);
-      const urlCode = params.get("code") || params.get("passcode") || params.get("pass");
+    const hashToken = extractInviteFromHash();
+    if (hashToken) {
+      setPendingInviteToken(hashToken);
+    }
 
-      if (urlCode) {
-        setIsVerifying(true);
-        try {
-          const res = await fetch("/api/verify-passcode", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ passcode: urlCode })
-          });
-          const data = await res.json();
-          if (res.ok && data.success) {
-            localStorage.setItem("tinytummy_stored_passcode", urlCode);
-            setIsVerified(true);
-            
-            // Clean up the URL query parameters so the secret is not exposed in the address bar
-            const cleanUrl = window.location.pathname;
-            window.history.replaceState({}, document.title, cleanUrl);
-            return;
-          } else {
-            setPasscodeError(data.error || "The URL passcode was invalid.");
-          }
-        } catch (e) {
-          console.error("URL authentication error", e);
-        } finally {
-          setIsVerifying(false);
-        }
+    if (
+      (localStorage.getItem("tinytummy_paired_hint") === "1" ||
+        localStorage.getItem("tinytummy_stored_passcode")) &&
+      !hashToken
+    ) {
+      // Optimistically restore UI while validating HttpOnly cookie or silently migrating in background
+      setIsVerified(true);
+    }
+
+    refreshAuthStatus();
+
+    const handleHashChange = () => {
+      const nextToken = extractInviteFromHash();
+      if (nextToken) {
+        setPendingInviteToken(nextToken);
       }
-
-      // 2. Check localstorage if no URL code or if it failed
-      const stored = localStorage.getItem("tinytummy_stored_passcode");
-      if (stored) {
-        // Optimistically restore session so offline mode or Cloud Run cold start doesn't lock user out
-        setIsVerified(true);
-
-        // Verify in the background against server
-        try {
-          const res = await fetch("/api/verify-passcode", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ passcode: stored })
-          });
-          
-          if (res.ok) {
-            // Successfully verified
-            return;
-          } else if (res.status === 401) {
-            // ONLY remove stored passcode if the server explicitly rejected it with 401 (e.g. passcode changed)
-            localStorage.removeItem("tinytummy_stored_passcode");
-            setIsVerified(false);
-            setPasscodeError("Passcode has been updated. Please enter the current passcode.");
-          }
-          // Note: If status is 500/502/503/504 (Cloud Run cold start or transient spike),
-          // DO NOT delete the stored passcode! Keep the user verified.
-        } catch (e) {
-          // Network offline / connection glitch: keep user verified with their stored passcode
-          console.warn("Could not reach passcode verification server (offline or server waking up). Keeping session active.", e);
-        }
-        return;
-      }
-
-      // If we got here and there is no stored passcode, lock screen is shown
-      setIsVerified(false);
     };
-
-    checkPasscode();
+    window.addEventListener("hashchange", handleHashChange);
+    return () => window.removeEventListener("hashchange", handleHashChange);
   }, []);
 
-  const handleVerifyManual = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!passcodeInput.trim()) {
-      setPasscodeError("Please enter a passcode.");
-      return;
-    }
-
-    setIsVerifying(true);
-    setPasscodeError(null);
-
-    let attempts = 0;
-    const maxAttempts = 2;
-
-    while (attempts < maxAttempts) {
-      attempts++;
-      try {
-        const res = await fetch("/api/verify-passcode", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ passcode: passcodeInput })
-        });
-        const data = await res.json().catch(() => ({}));
-
-        if (res.ok && data.success) {
-          localStorage.setItem("tinytummy_stored_passcode", passcodeInput.trim());
-          setIsVerified(true);
-          setIsVerifying(false);
-          return;
-        } else if (res.status === 401 || res.status === 400) {
-          setPasscodeError(data.error || "Incorrect passcode. Please try again.");
-          setIsVerifying(false);
-          return;
-        } else if (attempts < maxAttempts) {
-          // Wait 1.5s for cold start container boot and retry once
-          await new Promise((r) => setTimeout(r, 1500));
-          continue;
-        } else {
-          setPasscodeError("Server is still waking up. Please wait a moment and try again.");
-          setIsVerifying(false);
-          return;
-        }
-      } catch (err: any) {
-        if (attempts < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 1500));
-          continue;
-        }
-        console.error(err);
-        setPasscodeError("Server connection failed. Please check your connection and try again.");
-        setIsVerifying(false);
-        return;
-      }
-    }
-
-    setIsVerifying(false);
+  const handleSessionExpired = () => {
+    localStorage.removeItem("tinytummy_paired_hint");
+    setCurrentDeviceId(null);
+    setAuthNotice("Your device session is no longer active. Please pair again using a 1-time invite link.");
+    setIsVerified(false);
+    setShowSettings(false);
   };
 
   // Baby profile metadata state
@@ -523,9 +537,10 @@ export default function App() {
     }));
 
     try {
-      const response = await fetch("/api/gemini/food-chat", {
+      const response = await fetch("/api/food-chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
         body: JSON.stringify({
           foodName: item.foodName,
           originalNotes: item.notes,
@@ -537,8 +552,14 @@ export default function App() {
         })
       });
 
+      if (response.status === 401) {
+        handleSessionExpired();
+        throw new Error("Your device session expired. Please reconnect with an invite link.");
+      }
+
       if (!response.ok) {
-        throw new Error("Failed to get response from pediatric specialist AI.");
+        const errBody = await response.json().catch(() => ({}));
+        throw new Error(errBody.error || "Failed to get response from pediatric specialist AI.");
       }
 
       const data = await response.json();
@@ -1094,97 +1115,22 @@ export default function App() {
     );
   }
 
-  // Guard lock screen
-  if (isVerified === false) {
+  // Guard lock / invite pairing screen
+  if (isVerified === false || (pendingInviteToken && authMode === "invite")) {
     return (
-      <div className="min-h-screen w-full bg-[#FFF9F5] flex items-center justify-center p-4">
-        <motion.div 
-          initial={{ opacity: 0, y: 15 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4, ease: "easeOut" }}
-          className="bg-white rounded-[32px] max-w-sm w-full shadow-xl border border-[#FCE6BD] overflow-hidden p-6 sm:p-8 flex flex-col items-center gap-6"
-        >
-          {/* Lock Graphic */}
-          <div className="w-16 h-16 bg-[#FFE8E0] rounded-2xl flex items-center justify-center shadow-md relative shrink-0">
-            <Lock className="h-7 w-7 text-[#FF8E72]" />
-            <div className="absolute -bottom-1 -right-1 w-5 h-5 bg-orange-100 rounded-full border-2 border-white flex items-center justify-center text-[10px]">
-              🔒
-            </div>
-          </div>
-
-          <div className="text-center space-y-1.5">
-            <h1 className="text-2xl font-black text-[#3D3D3D] tracking-tight">
-              TinyTummy Access
-            </h1>
-            <p className="text-xs text-[#8C8C8C] font-semibold">
-              Please enter the passcode to access the logs and pediatric AI advice.
-            </p>
-          </div>
-
-          <form onSubmit={handleVerifyManual} className="w-full space-y-4">
-            <div className="space-y-1">
-              <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
-                Enter Passcode
-              </label>
-              <div className="relative">
-                <input
-                  type={showPasscode ? "text" : "password"}
-                  value={passcodeInput}
-                  onChange={(e) => {
-                    setPasscodeInput(e.target.value);
-                    if (passcodeError) setPasscodeError(null);
-                  }}
-                  placeholder="••••••••"
-                  autoFocus
-                  disabled={isVerifying}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-4 pr-11 py-3 text-sm focus:outline-none focus:border-[#FF8E72] font-semibold text-slate-850 placeholder-slate-300 disabled:opacity-50"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPasscode(!showPasscode)}
-                  className="absolute right-3.5 top-3.5 text-slate-400 hover:text-slate-650 transition-colors"
-                  title={showPasscode ? "Hide Passcode" : "Show Passcode"}
-                >
-                  {showPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {passcodeError && (
-              <motion.div 
-                key={passcodeError}
-                initial={{ x: -6, opacity: 0 }}
-                animate={{ x: [0, -6, 6, -6, 6, 0], opacity: 1 }}
-                transition={{ duration: 0.3 }}
-                className="p-3 bg-red-50 border border-red-100 rounded-2xl text-[11px] text-red-700 leading-relaxed font-semibold flex items-center gap-2"
-              >
-                <span>⚠️</span>
-                <span>{passcodeError}</span>
-              </motion.div>
-            )}
-
-            <button
-              type="submit"
-              disabled={isVerifying}
-              className="cursor-pointer w-full py-3 px-4 bg-[#FF8E72] hover:bg-[#ff7b5a] text-white font-extrabold rounded-2xl text-xs sm:text-sm tracking-wide shadow-md shadow-orange-500/10 active:scale-[0.98] transition-all flex items-center justify-center gap-2 disabled:opacity-60"
-            >
-              {isVerifying ? (
-                <>
-                  <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  <span>Verifying...</span>
-                </>
-              ) : (
-                <>
-                  <Unlock className="w-4 h-4" />
-                  <span>Unlock Tracker</span>
-                </>
-              )}
-            </button>
-          </form>
-
-          {/* Quick instructions block has been removed to keep the passcode page uncluttered and polished. */}
-        </motion.div>
-      </div>
+      <AuthGate
+        authMode={authMode === "unconfigured" ? "unconfigured" : "invite"}
+        pendingInviteToken={pendingInviteToken}
+        persistentDevices={persistentDevices}
+        initialError={authNotice}
+        onAuthenticated={() => {
+          setAuthNotice(null);
+          localStorage.setItem("tinytummy_paired_hint", "1");
+          setIsVerified(true);
+          refreshAuthStatus();
+        }}
+        onClearPendingInvite={() => setPendingInviteToken(null)}
+      />
     );
   }
 
@@ -1420,6 +1366,9 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <Settings2 className="w-5 h-5 text-[#FF8E72]" />
                 <h3 className="font-black text-lg text-[#3D3D3D] tracking-tight">Developmental Setup</h3>
+                <span className="text-[10px] font-mono font-bold bg-[#FFE8E0] text-[#FF8E72] px-2 py-0.5 rounded-full">
+                  v{appVersion}
+                </span>
               </div>
               <button
                 onClick={() => setShowSettings(false)}
@@ -1469,6 +1418,24 @@ export default function App() {
                   The Pediatric Academy suggests around <strong>700-900 kcal</strong> and <strong>600ml</strong> total liquids daily for infants aged 6 to 11 months. Check with your pediatrician for unique targets.
                 </span>
               </div>
+
+              {/* ================= FAMILY ACCESS & AI ENGINE SECTION ================= */}
+              <FamilyAccessPanel
+                authMode={authMode}
+                persistentDevices={persistentDevices}
+                currentDeviceId={currentDeviceId}
+                aiProviderLabel={aiProviderLabel}
+                aiModel={aiModel}
+                aiThinkingLevel={aiThinkingLevel}
+                aiConfigured={aiConfigured}
+                onSignedOut={() => {
+                  localStorage.removeItem("tinytummy_paired_hint");
+                  setCurrentDeviceId(null);
+                  setShowSettings(false);
+                  setAuthNotice(null);
+                  setIsVerified(false);
+                }}
+              />
 
               {/* ================= iCLOUD & DATA BACKUP SECTION ================= */}
               <div id="settings_backup_zone" className="pt-4 border-t border-[#FFE8E0] space-y-3">
@@ -1966,6 +1933,8 @@ export default function App() {
               onAddEntry={handleAddEntry} 
               templateEntry={templateEntry}
               onClearTemplate={() => setTemplateEntry(null)}
+              aiProviderLabel={aiProviderLabel}
+              onUnauthorized={handleSessionExpired}
             />
           </div>
 
