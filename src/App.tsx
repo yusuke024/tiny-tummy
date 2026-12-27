@@ -222,10 +222,7 @@ export default function App() {
       const res = await fetch("/api/auth/status", { credentials: "same-origin" });
       if (!res.ok) {
         // Server cold start or transient 5xx: keep paired devices unlocked offline
-        if (
-          localStorage.getItem("tinytummy_paired_hint") === "1" ||
-          localStorage.getItem("tinytummy_stored_passcode")
-        ) {
+        if (localStorage.getItem("tinytummy_paired_hint") === "1") {
           setIsVerified(true);
         } else {
           setIsVerified(false);
@@ -244,61 +241,15 @@ export default function App() {
       setAiConfigured(Boolean(data.aiConfigured));
 
       if (data.authenticated) {
-        // Already paired with HttpOnly cookie — safe to scrub any legacy passcode
-        localStorage.removeItem("tinytummy_stored_passcode");
         localStorage.setItem("tinytummy_paired_hint", "1");
         setIsVerified(true);
-        return;
+      } else {
+        localStorage.removeItem("tinytummy_paired_hint");
+        setIsVerified(false);
       }
-
-      // Silent one-way upgrade for existing v1 devices that already have a stored passcode
-      const legacyPasscode = localStorage.getItem("tinytummy_stored_passcode");
-      if (legacyPasscode && data.authMode === "invite") {
-        try {
-          const migrateRes = await fetch("/api/auth/migrate-passcode", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "same-origin",
-            body: JSON.stringify({ passcode: legacyPasscode }),
-          });
-
-          if (migrateRes.ok) {
-            const migrated = await migrateRes.json().catch(() => ({}));
-            // Permanently remove plaintext passcode once exchanged for HttpOnly cookie
-            localStorage.removeItem("tinytummy_stored_passcode");
-            localStorage.setItem("tinytummy_paired_hint", "1");
-            if (migrated.deviceId) setCurrentDeviceId(migrated.deviceId);
-            setIsVerified(true);
-            return;
-          }
-
-          if (
-            migrateRes.status === 400 ||
-            migrateRes.status === 401 ||
-            migrateRes.status === 404
-          ) {
-            // Passcode invalid or migration window closed — scrub legacy key and fall back to invite screen
-            localStorage.removeItem("tinytummy_stored_passcode");
-          } else {
-            // Transient 5xx/429 during cold start — keep stored passcode for next reload
-            setIsVerified(true);
-            return;
-          }
-        } catch {
-          // Offline — keep stored passcode until online migration can run
-          setIsVerified(true);
-          return;
-        }
-      }
-
-      localStorage.removeItem("tinytummy_paired_hint");
-      setIsVerified(false);
     } catch (e) {
       // Offline / PWA mode: keep previously paired devices usable for local logging
-      if (
-        localStorage.getItem("tinytummy_paired_hint") === "1" ||
-        localStorage.getItem("tinytummy_stored_passcode")
-      ) {
+      if (localStorage.getItem("tinytummy_paired_hint") === "1") {
         console.warn("Offline or server waking up. Keeping paired session active for local logs.", e);
         setIsVerified(true);
       } else {
@@ -308,17 +259,15 @@ export default function App() {
   };
 
   useEffect(() => {
+    localStorage.removeItem("tinytummy_stored_passcode");
+
     const hashToken = extractInviteFromHash();
     if (hashToken) {
       setPendingInviteToken(hashToken);
     }
 
-    if (
-      (localStorage.getItem("tinytummy_paired_hint") === "1" ||
-        localStorage.getItem("tinytummy_stored_passcode")) &&
-      !hashToken
-    ) {
-      // Optimistically restore UI while validating HttpOnly cookie or silently migrating in background
+    if (localStorage.getItem("tinytummy_paired_hint") === "1" && !hashToken) {
+      // Optimistically restore UI while validating HttpOnly cookie in background
       setIsVerified(true);
     }
 

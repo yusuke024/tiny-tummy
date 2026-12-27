@@ -16,7 +16,6 @@ import {
   mintInviteToken,
   mintSessionToken,
   verifyInviteToken,
-  verifyLegacyPasscode,
   type SessionTokenPayload,
 } from "./auth/tokens.ts";
 import { loadConfig, type AppConfig } from "./config.ts";
@@ -200,63 +199,6 @@ export function createApp(options: CreateAppOptions = {}): {
       deviceLabel: label,
     });
   });
-
-  // Silent one-way migration for v1 devices holding a matching stored passcode.
-  // Active only while LEGACY_PASSCODE (or APP_PASSCODE) is explicitly set on the server.
-  app.post(
-    "/api/auth/migrate-passcode",
-    claimRateLimiter,
-    (req: Request, res: Response) => {
-      if (
-        config.auth.mode !== "invite" ||
-        !config.auth.sessionSecret ||
-        !config.auth.legacyPasscode
-      ) {
-        return res.status(404).json({
-          error: "Passcode migration is not enabled on this server.",
-        });
-      }
-
-      const provided =
-        typeof req.body?.passcode === "string" ? req.body.passcode : "";
-      if (!provided.trim()) {
-        return res.status(400).json({ error: "Passcode is required." });
-      }
-
-      if (!verifyLegacyPasscode(provided, config.auth.legacyPasscode)) {
-        return res.status(401).json({ error: "Invalid passcode." });
-      }
-
-      const session = mintSessionToken({
-        secret: config.auth.sessionSecret,
-        ttlDays: config.auth.sessionTtlDays,
-        epoch: config.auth.sessionEpoch,
-        revocationEpoch: store.getRevocationEpoch(),
-      });
-
-      const userAgent = String(req.headers["user-agent"] || "").slice(0, 160);
-      const label = `${inferDeviceLabel(userAgent)} (Migrated)`;
-      const nowIso = new Date().toISOString();
-
-      if (store.isPersistent()) {
-        store.registerDevice({
-          sid: session.payload.sid,
-          label,
-          userAgent,
-          createdAt: nowIso,
-          lastSeenAt: nowIso,
-        });
-      }
-
-      setSessionCookie(req, res, session.token, config.auth.sessionTtlDays);
-      return res.json({
-        success: true,
-        migrated: true,
-        deviceId: session.payload.sid,
-        deviceLabel: label,
-      });
-    }
-  );
 
   // Sign out current device
   app.post("/api/auth/logout", (req: Request, res: Response) => {

@@ -207,15 +207,3 @@ export function verifySessionToken(
 
   return { ok: true, payload: p };
 }
-
-export function verifyLegacyPasscode(
-  provided: string,
-  expected: string
-): boolean {
-  const a = provided.trim();
-  const b = expected.trim();
-  if (!a || !b) return false;
-  const hashA = crypto.createHash("sha256").update(a, "utf8").digest();
-  const hashB = crypto.createHash("sha256").update(b, "utf8").digest();
-  return crypto.timingSafeEqual(hashA, hashB);
-}

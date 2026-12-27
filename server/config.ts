@@ -19,7 +19,6 @@ export interface AIConfig {
 export interface AuthConfig {
   mode: AuthMode;
   sessionSecret: string | null;
-  legacyPasscode: string | null;
   sessionEpoch: string;
   sessionTtlDays: number;
   inviteTtlMinutes: number;
@@ -167,8 +166,6 @@ export function loadConfig(
 
   // --- Auth Config (Invite-Only or Open) ---
   const sessionSecret = (env.SESSION_SECRET || "").trim() || null;
-  const legacyPasscode =
-    (env.LEGACY_PASSCODE || env.APP_PASSCODE || "").trim() || null;
   const rawAuthMode = (env.AUTH_MODE || "").trim().toLowerCase();
 
   let authMode: AuthMode;
@@ -210,7 +207,6 @@ export function loadConfig(
     auth: {
       mode: authMode,
       sessionSecret,
-      legacyPasscode,
       sessionEpoch,
       sessionTtlDays,
       inviteTtlMinutes,
