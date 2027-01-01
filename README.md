@@ -1,124 +1,80 @@
-# TinyTummy — Open-Source Baby Food & Hydration Tracker
+# TinyTummy — Static Offline Baby Food & Hydration Tracker (BYOK AI)
 
-**TinyTummy** is a self-hostable, privacy-first PWA for tracking your baby's daily calories, water/fluid intake, and developmental feeding notes—powered by **your choice of AI model** (Google Gemini, OpenAI GPT, Anthropic Claude, OpenRouter, or local Ollama) and protected with **one-time invite links** (no accounts, no sign-up, no database required).
+**TinyTummy** is an open-source, zero-backend Progressive Web App (PWA) for tracking your baby's daily calories, water/fluid intake, and developmental feeding notes—100% static, offline-ready, with **no accounts, no passcodes, and no server required**.
+
+Optionally plug in **your own API key (BYOK)** in Settings to unlock AI meal photo nutrition analysis and pediatric follow-up chat using **Google Gemini**, **OpenAI (GPT)**, **Anthropic (Claude)**, or any **OpenAI-compatible / local Ollama** endpoint directly from your browser.
 
 ---
 
 ## Features
 
-- **Pluggable AI Nutrition Analysis:** Upload a meal photo, pick structured ingredients, or type a description to estimate calories (`kcal`), moisture/fluid (`ml`), allergens, choking precautions, and age-appropriate feeding guidance.
-- **Pediatric Follow-Up Chat:** Ask follow-up questions on any logged meal with full context of your baby's age and meal notes.
-- **Any AI Provider:** Works out of the box with **Google Gemini**, **OpenAI (GPT)**, **Anthropic (Claude)**, and any **OpenAI-compatible API** (OpenRouter, Groq, vLLM, or local **Ollama**).
-- **One-Time Invite Auth (No Signup/Login):** Pair family devices via single-use, 15-minute expiring links or locally generated QR codes. Paired devices receive a sliding 1-year `HttpOnly` session cookie that protects your server's AI API key.
-- **Private & Offline-Friendly:** All logs, baby profiles, and goals live directly on your device (`localStorage`) with one-tap **iCloud Drive / JSON export & merge restore** for backing up or sharing between parents.
+- **100% Static & Zero Backend:** Host for free on GitHub Pages, Cloudflare Pages, Netlify, or Vercel—no server, database, or environment variables required.
+- **Offline-First & Private:** All baby logs, profiles, daily goals, speed-log shortcuts, and chat notes live strictly in your browser (`localStorage`), with one-tap **iCloud Drive / JSON Backup & Restore** (including **Import from Existing Backup File** right on the first-open welcome screen).
+- **Bring Your Own Key (BYOK) AI:**
+  - Supports **Google Gemini** (with optional thinking level, defaulting to `gemini-4-helium` / `high` when available), **OpenAI (GPT)**, **Anthropic (Claude)** (direct browser CORS supported), and **Custom / Local** endpoints (OpenRouter, Groq, Ollama, LM Studio).
+  - Automatically fetches live models from your chosen provider and downscales/compresses phone meal photos right in the browser before uploading.
+  - API keys are stored strictly in browser `localStorage` (`tinytummy_ai_config_v1`), sent directly to your chosen provider, and **never** included in exported backup JSON files.
+- **Works Great Without AI Too:** Manual Quick Add, customizable Speed Log hydration buttons, 7-day trend charts, and iCloud JSON backups all work completely offline with zero API key.
 
 ---
 
-## Quick Start
-
-### Option 1: Docker Compose (Recommended for Home Server / VPS / Local)
+## Quick Start (Local Development)
 
 ```bash
 git clone https://github.com/yusuke024/tiny-tummy.git
 cd tiny-tummy
-cp .env.example .env
-```
-
-Edit `.env` and set at minimum:
-
-```env
-AI_PROVIDER="gemini"                # gemini | openai | anthropic | openai-compatible
-AI_API_KEY="your-provider-api-key"
-SESSION_SECRET="<output of: openssl rand -hex 32>"
-APP_URL="http://localhost:3000"
-```
-
-Start the app:
-
-```bash
-docker compose up -d --build
-```
-
-Check container logs for your first-time setup link, or mint one anytime:
-
-```bash
-npm run invite -- --url http://localhost:3000
-```
-
-### Option 2: Node.js (Node 22+)
-
-```bash
 npm install
-cp .env.example .env
-# Edit .env with AI_PROVIDER, AI_API_KEY, and SESSION_SECRET
+npm run dev
+```
+
+Build the static PWA (`dist/`):
+
+```bash
 npm run build
-NODE_ENV=production npm start
+npm run preview
 ```
-
-### Option 3: Google Cloud Run (Stateless)
-
-```bash
-SESSION_SECRET=$(openssl rand -hex 32)
-
-gcloud run deploy tiny-tummy \
-  --source . \
-  --region us-east1 \
-  --allow-unauthenticated \
-  --max-instances=1 \
-  --set-env-vars "NODE_ENV=production,AI_PROVIDER=gemini,AI_API_KEY=YOUR_KEY,SESSION_SECRET=${SESSION_SECRET}"
-```
-
-Then mint your initial one-time pairing link from your laptop (works even when Cloud Run is scaled to zero):
-
-```bash
-SESSION_SECRET="${SESSION_SECRET}" npm run invite -- --url https://your-service.run.app
-```
-
-> **Tip:** See [AGENTS.md](./AGENTS.md) if you want an AI coding agent to clone, configure, and deploy TinyTummy for you automatically.
 
 ---
 
-## Supported AI Providers
+## Deploying to GitHub Pages (Zero Secrets)
 
-| `AI_PROVIDER` | Required Env Vars | Optional `AI_MODEL` Default |
+This repository includes [`.github/workflows/pages.yml`](./.github/workflows/pages.yml), which builds `dist/` and deploys to GitHub Pages using GitHub's built-in `GITHUB_TOKEN` (zero repository secrets required):
+
+1. Fork or clone this repository (make sure it is **Public** for free GitHub Pages).
+2. Open **Settings → Pages** in your GitHub repository.
+3. Under **Build and deployment → Source**, choose **GitHub Actions**.
+4. Push to `main` (or trigger **Deploy Static PWA to GitHub Pages** manually in the Actions tab).
+
+Your static PWA will be live at `https://<your-username>.github.io/tiny-tummy/`.
+
+---
+
+## Supported BYOK AI Providers
+
+Open **Settings & Backup → AI Model Setup (BYOK)** inside the app:
+
+| Provider | API Key Source | Notes |
 |---|---|---|
-| `gemini` | `AI_API_KEY` | `gemini-4-helium` (`high` thinking) → `gemini-4-hydrogen` → `gemini-3.8-flash` → `gemini-3.1-flash-lite` → `gemini-2.5-flash` |
-| `openai` | `AI_API_KEY` | `gpt-4o-mini` → `gpt-4o` |
-| `anthropic` | `AI_API_KEY` | `claude-sonnet-4-20250514` → `claude-3-5-haiku-latest` |
-| `openai-compatible` | `AI_BASE_URL`, `AI_MODEL` (`AI_API_KEY` optional for local Ollama) | *(set `AI_MODEL` explicitly)* |
-
-> **Note on Photos:** Meal photo analysis requires a vision-capable model (e.g., Gemini Flash/Pro, GPT-4o / 4o-mini, Claude Sonnet/Haiku, Llama Vision, Qwen-VL). Text/ingredient logging and follow-up chat work with any text model.
+| **Google Gemini** | [Google AI Studio](https://aistudio.google.com/apikey) | Live model discovery, supports `gemini-4-helium` / `gemini-2.5-flash` + thinking level selector. Tip: restrict your key in GCP to Generative Language API + your site's HTTP referrer. |
+| **OpenAI (GPT)** | [OpenAI Platform](https://platform.openai.com/api-keys) | Vision analysis with strict JSON schema (`gpt-4o-mini`, `gpt-4o`, `gpt-4.1-mini`). |
+| **Anthropic (Claude)** | [Anthropic Console](https://console.anthropic.com/settings/keys) | Direct browser access enabled automatically (`claude-sonnet-4-5`, `claude-haiku-4-5`). |
+| **Custom / Local** | [OpenRouter](https://openrouter.ai/keys), Groq, Ollama, LM Studio | Any OpenAI-compatible `/v1` Base URL + optional keyless local server mode (for Ollama, set `OLLAMA_ORIGINS="*"`). |
 
 ---
 
-## How One-Time Invite Authentication Works
+## Migrating Data or Sharing via iCloud Drive
 
-1. **First device:** Run `npm run invite -- --url <your-url>` (or copy the first-boot link from Docker logs). Open it on your phone and tap **Connect This Device**.
-2. **Inviting family:** Inside the app, open **Settings & Backup → Family Access & AI Engine** and tap **Generate 1-Time Invite Link**. Share the link or let your partner scan the QR code (generated 100% locally in your browser).
-3. **Why it's safe:**
-   - Invite links carry a cryptographically signed HMAC-SHA256 token in the URL `#fragment` (never sent in HTTP GET logs or consumed by WhatsApp/LINE/iMessage link preview bots).
-   - Once claimed via `POST /api/auth/claim`, the token is immediately invalidated and replaced with a sliding 1-year `HttpOnly`, `SameSite=Lax`, `Secure` session cookie.
-   - All `/api/analyze-food`, `/api/food-chat`, and `/api/auth/invite` endpoints reject unauthenticated requests with `401`.
-4. **Recovery if all devices are lost:** Run `npm run invite -- --url <your-url>` using your `SESSION_SECRET` to generate a fresh 1-time pairing link—no database or redeploy required.
-5. **Private network / Tailscale:** Set `AUTH_MODE=none` to disable app-level pairing when running strictly behind a private VPN or edge proxy.
-
----
-
-## iPhone iCloud Backup & Family Sharing
-
-TinyTummy keeps your family's data private on your device (`localStorage`):
-- **Back up to iCloud Drive:** Tap **Settings & Backup → Backup to iCloud** → choose **Save to Files** → save into **iCloud Drive**.
-- **Share logs with your partner:** Save backups into a **Shared iCloud Drive folder** (or AirDrop the JSON file). Your partner can tap **Restore Backup → Merge with Existing Logs** to combine entries without duplicates.
+- **Exporting from an existing device:** Open **Settings & Backup → Backup to iCloud** (uses iOS Share Sheet → **Save to Files** into iCloud Drive, or downloads a `.json` file).
+- **Importing on a new device or new URL:** On first open, tap **Import from Existing Backup File (.json)** right inside the welcome screen (or use **Settings & Backup → Restore Backup** anytime to merge or replace logs).
 
 ---
 
 ## Development & Testing
 
 ```bash
-npm run dev    # Start Express + Vite HMR server
-npm run lint   # TypeScript typecheck
-npm test       # Run backend auth & AI adapter test suite
-npm run build  # Build production frontend & server bundle
+npm run lint   # TypeScript typecheck (tsc --noEmit)
+npm test       # Run BYOK adapter unit tests (tsx --test)
+npm run build  # Build static PWA into dist/
 ```
 
 ---

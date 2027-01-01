@@ -39,13 +39,19 @@ import { motion } from "motion/react";
 import { LogEntry, NutritionalGoal, SpeedLogItem } from "./types";
 import LogEntryForm from "./components/LogEntryForm";
 import TrendChart from "./components/TrendChart";
-import AuthGate from "./components/AuthGate";
-import FamilyAccessPanel from "./components/FamilyAccessPanel";
+import AiSettingsPanel from "./components/AiSettingsPanel";
+import {
+  type AiConfig,
+  askPediatricFoodChat,
+  getActiveProviderState,
+  loadAiConfig,
+  saveAiConfig,
+} from "./lib/llm";
 import pkg from "../package.json";
 // @ts-ignore
 import babyIcon from "./assets/images/baby_app_icon_1781340865359.jpg";
 
-const CLIENT_APP_VERSION = pkg.version || "0.2.0";
+const CLIENT_APP_VERSION = pkg.version || "0.3.0";
 
 // Seed data to give initial visual delight to the UI and trend charts out-of-the-box
 const SEED_ENTRIES = (): LogEntry[] => {
@@ -198,98 +204,21 @@ const getLocalDateString = (dateInput: string | Date | number): string => {
 };
 
 export default function App() {
-  // Invite-only HttpOnly session authentication states
-  const [isVerified, setIsVerified] = useState<boolean | null>(null);
-  const [authMode, setAuthMode] = useState<"invite" | "none" | "unconfigured">("invite");
-  const [persistentDevices, setPersistentDevices] = useState<boolean>(false);
-  const [currentDeviceId, setCurrentDeviceId] = useState<string | null>(null);
-  const [aiProviderLabel, setAiProviderLabel] = useState<string>("AI");
-  const [aiModel, setAiModel] = useState<string | null>(null);
-  const [aiThinkingLevel, setAiThinkingLevel] = useState<string | null>(null);
-  const [aiConfigured, setAiConfigured] = useState<boolean>(true);
-  const [appVersion, setAppVersion] = useState<string>(CLIENT_APP_VERSION);
-  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(null);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  // Browser-local BYOK AI configuration (never exported in meal backups)
+  const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig());
+  const activeAi = getActiveProviderState(aiConfig);
+  const appVersion = CLIENT_APP_VERSION;
 
-  const extractInviteFromHash = (): string | null => {
-    const hash = window.location.hash || "";
-    const match = hash.match(/[#&]invite=([^&]+)/);
-    return match ? decodeURIComponent(match[1]).trim() : null;
-  };
-
-  const refreshAuthStatus = async () => {
-    try {
-      const res = await fetch("/api/auth/status", { credentials: "same-origin" });
-      if (!res.ok) {
-        // Server cold start or transient 5xx: keep paired devices unlocked offline
-        if (localStorage.getItem("tinytummy_paired_hint") === "1") {
-          setIsVerified(true);
-        } else {
-          setIsVerified(false);
-        }
-        return;
-      }
-
-      const data = await res.json();
-      setAuthMode(data.authMode || "invite");
-      setPersistentDevices(Boolean(data.persistentDevices));
-      setCurrentDeviceId(data.currentDeviceId || null);
-      if (data.appVersion) setAppVersion(data.appVersion);
-      if (data.aiProviderLabel) setAiProviderLabel(data.aiProviderLabel);
-      setAiModel(data.aiModel || null);
-      setAiThinkingLevel(data.aiThinkingLevel || null);
-      setAiConfigured(Boolean(data.aiConfigured));
-
-      if (data.authenticated) {
-        localStorage.setItem("tinytummy_paired_hint", "1");
-        setIsVerified(true);
-      } else {
-        localStorage.removeItem("tinytummy_paired_hint");
-        setIsVerified(false);
-      }
-    } catch (e) {
-      // Offline / PWA mode: keep previously paired devices usable for local logging
-      if (localStorage.getItem("tinytummy_paired_hint") === "1") {
-        console.warn("Offline or server waking up. Keeping paired session active for local logs.", e);
-        setIsVerified(true);
-      } else {
-        setIsVerified(false);
-      }
-    }
+  const handleAiConfigChange = (next: AiConfig) => {
+    setAiConfig(next);
+    saveAiConfig(next);
   };
 
   useEffect(() => {
+    // Scrub any leftover auth keys from earlier server-backed versions (baby logs remain untouched)
     localStorage.removeItem("tinytummy_stored_passcode");
-
-    const hashToken = extractInviteFromHash();
-    if (hashToken) {
-      setPendingInviteToken(hashToken);
-    }
-
-    if (localStorage.getItem("tinytummy_paired_hint") === "1" && !hashToken) {
-      // Optimistically restore UI while validating HttpOnly cookie in background
-      setIsVerified(true);
-    }
-
-    refreshAuthStatus();
-
-    const handleHashChange = () => {
-      const nextToken = extractInviteFromHash();
-      if (nextToken) {
-        setPendingInviteToken(nextToken);
-      }
-    };
-    window.addEventListener("hashchange", handleHashChange);
-    return () => window.removeEventListener("hashchange", handleHashChange);
-  }, []);
-
-  const handleSessionExpired = () => {
     localStorage.removeItem("tinytummy_paired_hint");
-    setCurrentDeviceId(null);
-    setAuthNotice("Your device session is no longer active. Please pair again using a 1-time invite link.");
-    setIsVerified(false);
-    setShowSettings(false);
-  };
+  }, []);
 
   // Baby profile metadata state
   const [babyName, setBabyName] = useState<string>(() => {
@@ -467,6 +396,22 @@ export default function App() {
     const question = customQuestion?.trim() || (customQuestionInput[item.id] || "").trim();
     if (!question) return;
 
+    if (!activeAi.isReady) {
+      setShowSettings(true);
+      setChatMessages(prev => ({
+        ...prev,
+        [item.id]: [
+          ...(prev[item.id] || []),
+          {
+            role: "assistant" as const,
+            content:
+              "Please add your own AI API key in **Settings → AI Model Setup (BYOK)** to ask pediatric follow-up questions.",
+          },
+        ],
+      }));
+      return;
+    }
+
     setAiAsking(item.id);
 
     // Initial messages if doesn't exist
@@ -486,43 +431,27 @@ export default function App() {
     }));
 
     try {
-      const response = await fetch("/api/food-chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({
-          foodName: item.foodName,
-          originalNotes: item.notes,
-          question: question,
-          history: currentChat,
-          babyName: babyName,
-          babyAge: calculateAge(babyBirthday),
-          babySex: babySex,
-        })
+      const replyText = await askPediatricFoodChat(aiConfig, {
+        foodName: item.foodName,
+        originalNotes: item.notes,
+        question: question,
+        history: currentChat,
+        babyName: babyName,
+        babyAge: calculateAge(babyBirthday),
+        babySex: babySex,
       });
 
-      if (response.status === 401) {
-        handleSessionExpired();
-        throw new Error("Your device session expired. Please reconnect with an invite link.");
-      }
-
-      if (!response.ok) {
-        const errBody = await response.json().catch(() => ({}));
-        throw new Error(errBody.error || "Failed to get response from pediatric specialist AI.");
-      }
-
-      const data = await response.json();
-      if (data.text) {
+      if (replyText) {
         setChatMessages(prev => ({
           ...prev,
-          [item.id]: [...updatedChat, { role: "assistant" as const, content: data.text }]
+          [item.id]: [...updatedChat, { role: "assistant" as const, content: replyText }]
         }));
       }
     } catch (err: any) {
       console.error(err);
       setChatMessages(prev => ({
         ...prev,
-        [item.id]: [...updatedChat, { role: "assistant" as const, content: `⚠️ **Error calling pediatric specialist AI:** ${err.message || "Please check your dev environment and try again."}` }]
+        [item.id]: [...updatedChat, { role: "assistant" as const, content: `⚠️ **Error calling ${activeAi.spec.shortLabel}:** ${err.message || "Please check your API key and model in Settings and try again."}` }]
       }));
     } finally {
       setAiAsking(null);
@@ -932,10 +861,22 @@ export default function App() {
     if (!pendingRestore) return;
     const { data } = pendingRestore;
 
+    const normalizeRestoredEntry = (raw: any, index: number): LogEntry => ({
+      ...raw,
+      id: typeof raw?.id === "string" && raw.id.trim() ? raw.id : `restored-${Date.now()}-${index}`,
+      timestamp: typeof raw?.timestamp === "string" && raw.timestamp ? raw.timestamp : new Date().toISOString(),
+      foodName: typeof raw?.foodName === "string" && raw.foodName.trim()
+        ? raw.foodName
+        : (typeof raw?.name === "string" && raw.name.trim() ? raw.name : "Untitled item"),
+      calories: Number.isFinite(Number(raw?.calories)) ? Number(raw.calories) : 0,
+      waterMl: Number.isFinite(Number(raw?.waterMl)) ? Number(raw.waterMl) : 0,
+      source: raw?.source === "capture" || raw?.source === "manual" ? raw.source : "manual",
+    });
+
     try {
       if (mode === "replace") {
         if (Array.isArray(data.entries)) {
-          setEntries(data.entries);
+          setEntries(data.entries.map(normalizeRestoredEntry));
         }
         if (data.babyProfile) {
           if (data.babyProfile.name !== undefined) setBabyName(data.babyProfile.name);
@@ -948,7 +889,7 @@ export default function App() {
         if (Array.isArray(data.speedLogItems)) {
           setSpeedLogItems(data.speedLogItems);
         }
-        if (data.chatMessages) {
+        if (data.chatMessages && typeof data.chatMessages === "object" && !Array.isArray(data.chatMessages)) {
           setChatMessages(data.chatMessages);
         }
         setBackupStatus({
@@ -959,7 +900,8 @@ export default function App() {
         // Merge mode: retain existing entries, append new ones not existing by ID
         if (Array.isArray(data.entries)) {
           const currentIds = new Set(entries.map((e) => e.id));
-          const newEntries = data.entries.filter((e: LogEntry) => !currentIds.has(e.id));
+          const normalized = data.entries.map(normalizeRestoredEntry);
+          const newEntries = normalized.filter((e: LogEntry) => !currentIds.has(e.id));
           setEntries((prev) => [...prev, ...newEntries]);
         }
         if (data.babyProfile) {
@@ -1049,42 +991,16 @@ export default function App() {
     }
   });
 
-  // Guard loading screen
-  if (isVerified === null) {
-    return (
-      <div className="min-h-screen w-full bg-[#FFF9F5] flex flex-col items-center justify-center p-6 text-center">
-        <div className="w-16 h-16 rounded-3xl overflow-hidden mb-4 animate-bounce border border-orange-200/40 shadow-md">
-          <img src={babyIcon} alt="TinyTummy App Icon" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-        </div>
-        <div className="flex items-center gap-2 text-slate-600 font-extrabold text-sm">
-          <span className="w-2 h-2 rounded-full bg-[#FF8E72] animate-ping" />
-          Securing TinyTummy Tracker...
-        </div>
-      </div>
-    );
-  }
-
-  // Guard lock / invite pairing screen
-  if (isVerified === false || (pendingInviteToken && authMode === "invite")) {
-    return (
-      <AuthGate
-        authMode={authMode === "unconfigured" ? "unconfigured" : "invite"}
-        pendingInviteToken={pendingInviteToken}
-        persistentDevices={persistentDevices}
-        initialError={authNotice}
-        onAuthenticated={() => {
-          setAuthNotice(null);
-          localStorage.setItem("tinytummy_paired_hint", "1");
-          setIsVerified(true);
-          refreshAuthStatus();
-        }}
-        onClearPendingInvite={() => setPendingInviteToken(null)}
-      />
-    );
-  }
-
   return (
     <div className="min-h-screen w-full bg-[#FFF9F5] font-sans antialiased text-[#3D3D3D] p-4 sm:p-6 md:p-8 flex flex-col gap-6">
+      {/* Shared hidden native file input for Backup Restore (used in both Onboarding and Settings) */}
+      <input
+        type="file"
+        ref={fileInputRef}
+        accept=".json,application/json"
+        className="hidden"
+        onChange={handleRestoreFileSelected}
+      />
       
       {/* ================= HEADER SECTION ================= */}
       <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-[#FFE8E0]/40 pb-5">
@@ -1368,22 +1284,10 @@ export default function App() {
                 </span>
               </div>
 
-              {/* ================= FAMILY ACCESS & AI ENGINE SECTION ================= */}
-              <FamilyAccessPanel
-                authMode={authMode}
-                persistentDevices={persistentDevices}
-                currentDeviceId={currentDeviceId}
-                aiProviderLabel={aiProviderLabel}
-                aiModel={aiModel}
-                aiThinkingLevel={aiThinkingLevel}
-                aiConfigured={aiConfigured}
-                onSignedOut={() => {
-                  localStorage.removeItem("tinytummy_paired_hint");
-                  setCurrentDeviceId(null);
-                  setShowSettings(false);
-                  setAuthNotice(null);
-                  setIsVerified(false);
-                }}
+              {/* ================= AI MODEL SETUP (BYOK) SECTION ================= */}
+              <AiSettingsPanel
+                config={aiConfig}
+                onChange={handleAiConfigChange}
               />
 
               {/* ================= iCLOUD & DATA BACKUP SECTION ================= */}
@@ -1457,15 +1361,6 @@ export default function App() {
                     </div>
                   </div>
                 )}
-
-                {/* Hidden native file input for iCloud / Files picker */}
-                <input
-                  type="file"
-                  ref={fileInputRef}
-                  accept=".json,application/json"
-                  className="hidden"
-                  onChange={handleRestoreFileSelected}
-                />
 
                 {/* Action Buttons */}
                 <div className="grid grid-cols-2 gap-2.5 pt-1">
@@ -1882,8 +1777,8 @@ export default function App() {
               onAddEntry={handleAddEntry} 
               templateEntry={templateEntry}
               onClearTemplate={() => setTemplateEntry(null)}
-              aiProviderLabel={aiProviderLabel}
-              onUnauthorized={handleSessionExpired}
+              aiConfig={aiConfig}
+              onOpenAiSettings={() => setShowSettings(true)}
             />
           </div>
 
@@ -1938,7 +1833,7 @@ export default function App() {
                 filteredHistoryLogs.map((item) => {
                   // Figure out beautiful representation emoji based on keywords
                   let emoji = "🥗";
-                  const nameLower = item.foodName.toLowerCase();
+                  const nameLower = (item.foodName || "").toLowerCase();
                   if (nameLower.includes("water") || nameLower.includes("fluid") || nameLower.includes("sip")) {
                     emoji = "🍼";
                   } else if (nameLower.includes("milk") || nameLower.includes("formula")) {
@@ -2451,7 +2346,7 @@ export default function App() {
       </div>
 
       {/* ================= PROFILE SETUP ONBOARDING MODAL ================= */}
-      {isVerified && (!babyName.trim() || !babyBirthday.trim() || !babySex.trim()) && (
+      {(!babyName.trim() || !babyBirthday.trim() || !babySex.trim()) && (
         <div id="profile_setup_modal" className="fixed inset-0 bg-[#3D3D3D]/50 backdrop-blur-md flex items-center justify-center p-4 z-[9999]">
           <motion.div 
             initial={{ opacity: 0, scale: 0.95, y: 15 }}
@@ -2591,6 +2486,73 @@ export default function App() {
                 <span>Save Profile & Start Tracking</span>
               </button>
             </form>
+
+            {/* First-Open Import from Existing Backup File */}
+            <div className="pt-1 space-y-3">
+              <div className="flex items-center gap-3">
+                <div className="h-px bg-[#FFE8E0] flex-1" />
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                  or restore existing data
+                </span>
+                <div className="h-px bg-[#FFE8E0] flex-1" />
+              </div>
+
+              {backupStatus && backupStatus.type === "error" && (
+                <div className="p-2.5 rounded-2xl bg-red-50 border border-red-200 text-[11px] text-red-700 font-semibold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                  <span className="leading-tight">{backupStatus.message}</span>
+                </div>
+              )}
+
+              {pendingRestore ? (
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 space-y-2.5">
+                  <div className="flex items-center gap-2 text-amber-900 font-bold text-xs">
+                    <Upload className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span className="truncate">{pendingRestore.fileName}</span>
+                  </div>
+                  <p className="text-[11px] text-amber-800 leading-relaxed">
+                    Found <strong>{pendingRestore.entryCount} meals &amp; logs</strong> for{" "}
+                    <strong>{pendingRestore.babyName}</strong> from {pendingRestore.date}.
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (pendingRestore.data?.babyProfile) {
+                          if (pendingRestore.data.babyProfile.name) setTempName(pendingRestore.data.babyProfile.name);
+                          if (pendingRestore.data.babyProfile.birthday) setTempBirthday(pendingRestore.data.babyProfile.birthday);
+                          if (pendingRestore.data.babyProfile.sex) setTempSex(pendingRestore.data.babyProfile.sex);
+                        }
+                        handleConfirmRestore("replace");
+                      }}
+                      className="cursor-pointer flex-1 py-2.5 px-3 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl text-xs transition-colors shadow-xs"
+                    >
+                      Restore Backup &amp; Start
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingRestore(null)}
+                      className="cursor-pointer py-2.5 px-3 bg-white border border-amber-200 text-slate-600 hover:text-slate-800 font-bold rounded-xl text-xs transition-colors"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSetupError(null);
+                    setBackupStatus(null);
+                    fileInputRef.current?.click();
+                  }}
+                  className="cursor-pointer w-full py-2.5 px-4 bg-[#FFF9F5] hover:bg-[#FFF1EE] text-[#FF8E72] border-2 border-[#FFE8E0] font-extrabold rounded-2xl text-xs transition-all active:scale-[0.98] flex items-center justify-center gap-2"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Import from Existing Backup File (.json)</span>
+                </button>
+              )}
+            </div>
           </motion.div>
         </div>
       )}

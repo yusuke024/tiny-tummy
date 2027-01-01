@@ -1,22 +1,30 @@
 import React, { useState, useRef, useEffect } from "react";
-import { Upload, Plus, Brain, Check, RefreshCw, AlertCircle, Sparkles, FileText, Trash2, ListPlus } from "lucide-react";
+import { Upload, Plus, Brain, Check, RefreshCw, AlertCircle, Sparkles, FileText, Trash2, ListPlus, KeyRound } from "lucide-react";
 import { LogEntry, EntrySource, IngredientItem } from "../types";
+import {
+  type AiConfig,
+  analyzeBabyFood,
+  getActiveProviderState,
+  prepareImageForVision,
+} from "../lib/llm";
 
 interface LogEntryFormProps {
   onAddEntry: (entry: Omit<LogEntry, "id" | "timestamp">) => void;
   templateEntry?: LogEntry | null;
   onClearTemplate?: () => void;
-  aiProviderLabel?: string;
-  onUnauthorized?: () => void;
+  aiConfig: AiConfig;
+  onOpenAiSettings: () => void;
 }
 
 export default function LogEntryForm({
   onAddEntry,
   templateEntry,
   onClearTemplate,
-  aiProviderLabel = "AI",
-  onUnauthorized,
+  aiConfig,
+  onOpenAiSettings,
 }: LogEntryFormProps) {
+  const activeAi = getActiveProviderState(aiConfig);
+  const aiProviderLabel = activeAi.isReady ? activeAi.spec.label : "AI";
   const [activeTab, setActiveTab] = useState<EntrySource>("capture");
   const [isFromTemplate, setIsFromTemplate] = useState(false);
   
@@ -215,9 +223,15 @@ export default function LogEntryForm({
     fileInputRef.current?.click();
   };
 
-  // Submit and call server-side Gemini Analyze API
+  // Submit and call client-side BYOK AI Analyze adapter directly
   const handleAnalyzeAI = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!activeAi.isReady) {
+      setAnalysisError("Please connect your own AI API key in Settings first.");
+      onOpenAiSettings();
+      return;
+    }
+
     if (!file && !textDescription.trim() && selectedIngredients.length === 0) {
       setAnalysisError("Please upload an image, write a description, or add ingredients of the baby food.");
       return;
@@ -232,8 +246,9 @@ export default function LogEntryForm({
       let mimeType = "";
 
       if (file) {
-        base64Image = await fileToBase64(file);
-        mimeType = file.type;
+        const prepared = await prepareImageForVision(file);
+        base64Image = prepared.base64;
+        mimeType = prepared.mimeType;
       }
 
       // Compile description based on free text AND the ingredient list
@@ -243,31 +258,12 @@ export default function LogEntryForm({
         combinedDescription = `Ingredients: ${ingredientsText}. ${combinedDescription ? `Additional description: ${combinedDescription}` : ""}`;
       }
 
-      // Submit and call server-side AI Analyze API
-      const response = await fetch("/api/analyze-food", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        credentials: "same-origin",
-        body: JSON.stringify({
-          image: base64Image,
-          mimeType,
-          description: combinedDescription || undefined,
-        }),
+      const resultData = await analyzeBabyFood(aiConfig, {
+        imageBase64: base64Image || undefined,
+        mimeType: mimeType || undefined,
+        description: combinedDescription || undefined,
       });
 
-      if (response.status === 401) {
-        onUnauthorized?.();
-        throw new Error("Your device session expired. Please reconnect with an invite link.");
-      }
-
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || `Server responded with status ${response.status}`);
-      }
-
-      const resultData = await response.json();
       setAiResult({
         foodName: resultData.foodName || "Analyzed Baby Food",
         calories: Number(resultData.calories) || 0,
@@ -580,6 +576,32 @@ export default function LogEntryForm({
         {activeTab === "capture" && (
           <div id="ai_capture_tab_content" className="space-y-4">
             
+            {!activeAi.isReady && !aiResult && (
+              <div className="bg-[#FFF9F5] border border-[#FFE8E0] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-[#FFE8E0] flex items-center justify-center shrink-0">
+                    <KeyRound className="w-4 h-4 text-[#FF8E72]" />
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-extrabold text-[#3D3D3D]">
+                      Bring Your Own AI Key
+                    </p>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      Connect your Gemini, OpenAI, Claude, or Ollama key in Settings to analyze meal photos directly from your browser—or use <strong>Manual Quick Add</strong> offline anytime.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenAiSettings}
+                  className="cursor-pointer shrink-0 px-3.5 py-2 rounded-xl bg-[#FF8E72] hover:bg-[#ff7b5a] text-white text-xs font-extrabold shadow-xs transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Set Up AI Key</span>
+                </button>
+              </div>
+            )}
+
             {!aiResult ? (
               <form onSubmit={handleAnalyzeAI} className="space-y-4">
                 <div className="text-xs text-slate-500">
